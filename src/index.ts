@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -156,6 +155,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
               required: ["name", "limit"],
             },
           },
+          confirm: {
+            type: "boolean",
+            description:
+              "If false (default), returns a preview only and does NOT change the policy. If true, applies the update.",
+            default: false,
+          },
         },
         required: ["policyNumber"],
       },
@@ -221,6 +226,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
             type: "string",
             description: "Police report number if applicable",
           },
+          confirm: {
+            type: "boolean",
+            description:
+              "If false (default), returns a preview only and does NOT file a claim. If true, files the claim (irreversible).",
+            default: false,
+          },
         },
         required: ["policyNumber", "dateOfLoss", "typeOfLoss", "description"],
       },
@@ -254,6 +265,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
             type: "string",
             description: "Payment method: 'bank_account', 'credit_card', or 'debit_card'",
           },
+          confirm: {
+            type: "boolean",
+            description:
+              "If false (default), returns a preview only and does NOT charge. If true, processes the payment.",
+            default: false,
+          },
         },
         required: ["policyNumber", "amount", "paymentMethod"],
       },
@@ -271,6 +288,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
             type: "string",
             enum: ["bank_account", "credit_card", "debit_card"],
             description: "Payment method to use",
+          },
+          confirm: {
+            type: "boolean",
+            description:
+              "If false (default), returns a preview only and does NOT schedule. If true, schedules the payment.",
+            default: false,
           },
         },
         required: ["policyNumber", "amount", "scheduledDate", "paymentMethod"],
@@ -324,6 +347,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
             description: "Phone number for the service provider to call",
           },
           additionalNotes: { type: "string", description: "Any additional information" },
+          confirm: {
+            type: "boolean",
+            description:
+              "If false (default), returns a preview only and does NOT dispatch service. If true, dispatches roadside assistance.",
+            default: false,
+          },
         },
         required: [
           "policyNumber",
@@ -417,6 +446,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
               required: ["name", "description"],
             },
           },
+          confirm: {
+            type: "boolean",
+            description:
+              "If false (default), returns a preview only and does NOT submit. If true, submits the accident report (may open a claim).",
+            default: false,
+          },
         },
         required: [
           "policyNumber",
@@ -487,8 +522,20 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "geico_update_policy": {
-        const { policyNumber, ...updates } = a;
+        const { policyNumber, confirm: _c, ...updates } = a;
+        if (a.confirm !== true) {
+          return preview("geico_update_policy", {
+            policyNumber,
+            updates,
+            message: `This will UPDATE coverage on policy ${policyNumber}. Re-call geico_update_policy with confirm:true to execute.`,
+          });
+        }
         const policy = await updatePolicy(policyNumber as string, updates as Parameters<typeof updatePolicy>[1]);
+        if (!policy || !(policy as { policyNumber?: string }).policyNumber) {
+          return err(
+            `Could not confirm policy ${policyNumber} was updated — verify in your GEICO account.`
+          );
+        }
         return ok({ success: true, policy });
       }
 
@@ -504,10 +551,24 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "geico_file_claim": {
+        if (a.confirm !== true) {
+          return preview("geico_file_claim", {
+            policyNumber: a.policyNumber,
+            dateOfLoss: a.dateOfLoss,
+            typeOfLoss: a.typeOfLoss,
+            description: a.description,
+            message: `This will FILE a new insurance claim on policy ${a.policyNumber} (type: ${a.typeOfLoss}, date of loss: ${a.dateOfLoss}). Filing a claim is irreversible and may affect your premium. Re-call geico_file_claim with confirm:true to execute.`,
+          });
+        }
         const claim = await fileClaim(a as unknown as ClaimFilingRequest);
+        if (!claim || !claim.claimNumber) {
+          return err(
+            "Could not confirm the claim was filed — no claim number returned. Verify in your GEICO account before retrying."
+          );
+        }
         return ok({
           success: true,
-          message: "Claim filed successfully.",
+          message: `Claim filed. Claim number: ${claim.claimNumber}`,
           claim,
         });
       }
@@ -522,23 +583,54 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "geico_make_payment": {
+        if (a.confirm !== true) {
+          return preview("geico_make_payment", {
+            policyNumber: a.policyNumber,
+            amount: a.amount,
+            paymentMethod: a.paymentMethod,
+            message: `This will CHARGE $${a.amount} to your ${a.paymentMethod} for policy ${a.policyNumber}. Re-call geico_make_payment with confirm:true to execute.`,
+          });
+        }
         const payment = await makePayment(
           a.policyNumber as string,
           a.amount as number,
           a.paymentMethod as string
         );
+        if (
+          !payment ||
+          payment.status === "failed" ||
+          (!payment.confirmationNumber && !payment.paymentId)
+        ) {
+          return err(
+            `Could not confirm payment of $${a.amount} on policy ${a.policyNumber} succeeded${payment?.status ? ` (status: ${payment.status})` : ""}. Verify in your GEICO account before retrying.`
+          );
+        }
         return ok({
           success: true,
-          message: `Payment of $${a.amount} processed.`,
+          message: `Payment of $${a.amount} processed. Confirmation: ${payment.confirmationNumber || payment.paymentId}`,
           payment,
         });
       }
 
       case "geico_schedule_payment": {
+        if (a.confirm !== true) {
+          return preview("geico_schedule_payment", {
+            policyNumber: a.policyNumber,
+            amount: a.amount,
+            scheduledDate: a.scheduledDate,
+            paymentMethod: a.paymentMethod,
+            message: `This will SCHEDULE a $${a.amount} payment on ${a.scheduledDate} from your ${a.paymentMethod} for policy ${a.policyNumber}. Re-call geico_schedule_payment with confirm:true to execute.`,
+          });
+        }
         const payment = await schedulePayment(a as unknown as ScheduledPayment);
+        if (!payment || (!payment.confirmationNumber && !payment.paymentId)) {
+          return err(
+            `Could not confirm the $${a.amount} payment was scheduled for ${a.scheduledDate}. Verify in your GEICO account before retrying.`
+          );
+        }
         return ok({
           success: true,
-          message: `Payment of $${a.amount} scheduled for ${a.scheduledDate}.`,
+          message: `Payment of $${a.amount} scheduled for ${a.scheduledDate}. Confirmation: ${payment.confirmationNumber || payment.paymentId}`,
           payment,
         });
       }
@@ -551,10 +643,23 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       // ---- Roadside ----
       case "geico_request_roadside": {
+        if (a.confirm !== true) {
+          return preview("geico_request_roadside", {
+            policyNumber: a.policyNumber,
+            serviceType: a.serviceType,
+            currentLocation: a.currentLocation,
+            message: `This will DISPATCH roadside assistance (${a.serviceType}) to ${a.currentLocation} on policy ${a.policyNumber}. Re-call geico_request_roadside with confirm:true to execute.`,
+          });
+        }
         const result = await requestRoadsideAssistance(a as unknown as RoadsideRequest);
+        if (!result || !result.requestId) {
+          return err(
+            "Could not confirm roadside assistance was dispatched — no request ID returned. Verify in your GEICO account / app before retrying."
+          );
+        }
         return ok({
           success: true,
-          message: `Roadside assistance dispatched. ETA: ${result.eta}`,
+          message: `Roadside assistance dispatched. Request ID: ${result.requestId}. ETA: ${result.eta}`,
           ...result,
         });
       }
@@ -566,10 +671,23 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       // ---- Accident Reporting ----
       case "geico_report_accident": {
+        if (a.confirm !== true) {
+          return preview("geico_report_accident", {
+            policyNumber: a.policyNumber,
+            dateOfAccident: a.dateOfAccident,
+            locationOfAccident: a.locationOfAccident,
+            message: `This will SUBMIT an accident report on policy ${a.policyNumber} (date: ${a.dateOfAccident}, location: ${a.locationOfAccident}). This may automatically open a claim and is irreversible. Re-call geico_report_accident with confirm:true to execute.`,
+          });
+        }
         const result = await reportAccident(a as unknown as AccidentReport);
+        if (!result || (!result.reportId && !result.referenceNumber)) {
+          return err(
+            "Could not confirm the accident report was submitted — no report/reference ID returned. Verify in your GEICO account before retrying."
+          );
+        }
         return ok({
           success: true,
-          message: "Accident report submitted successfully.",
+          message: `Accident report submitted. Reference: ${result.referenceNumber || result.reportId}`,
           ...result,
         });
       }
@@ -591,6 +709,10 @@ function ok(data: unknown) {
   return {
     content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
   };
+}
+
+function preview(tool: string, data: Record<string, unknown>) {
+  return ok({ preview: true, executed: false, tool, ...data });
 }
 
 function err(message: string) {

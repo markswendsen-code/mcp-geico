@@ -1,7 +1,7 @@
 {
   "name": "@striderlabs/mcp-geico",
-  "version": "1.0.0",
-  "description": "MCP server for GEICO Insurance \u2014 let AI agents get quotes, manage policies, file claims, and more",
+  "version": "1.0.1",
+  "description": "MCP server for GEICO Insurance — let AI agents get quotes, manage policies, file claims, and more",
   "main": "dist/index.js",
   "bin": {
     "striderlabs-mcp-geico": "dist/index.js"
